@@ -234,13 +234,16 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     apply_current(w);
                 });
 
-            xbus.Call("com.freebsdx.Weather",
-                static_cast<uint32_t>(WeatherOpcode::GetForecast), {},
-                [apply_forecast](const XBusMessage& r) {
-                    WeatherForecastPage fp{};
-                    std::memcpy(&fp, r.payload_, sizeof(fp));
-                    apply_forecast(fp);
-                });
+            for (uint32_t day = 0; day < 3; ++day) {
+                xbus.Call("com.freebsdx.Weather",
+                    static_cast<uint32_t>(WeatherOpcode::GetForecast),
+                    {reinterpret_cast<const uint8_t*>(&day), sizeof(day)},
+                    [apply_forecast](const XBusMessage& r) {
+                        WeatherForecastPage fp{};
+                        std::memcpy(&fp, r.payload_, sizeof(fp));
+                        apply_forecast(fp);
+                    });
+            }
 
             // ── Search button ─────────────────────────────────────────────────
             *on_search = [&xbus, loc_input]() {
