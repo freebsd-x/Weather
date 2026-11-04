@@ -39,10 +39,12 @@ static std::string shortDay(const std::string& date) noexcept {
 
 int main(int /*argc*/, char* /*argv*/[]) {
     // ── Location bar ──────────────────────────────────────────────────────────
-    auto loc_input = std::make_shared<TextInputWidget>("Enter city…");
+    auto loc_input = std::make_shared<TextInputWidget>("");
+    loc_input->setPlaceholder("Enter city…");   // a hint, not its text: typing appended to it
     loc_input->setFlexGrow(1.0f);
 
     auto on_search = std::make_shared<std::function<void()>>();
+    loc_input->setOnSubmit([on_search](const std::string&) { if (*on_search) (*on_search)(); });
     auto search_btn = std::make_shared<ButtonWidget>("Search",
         [on_search]() { if (*on_search) (*on_search)(); });
     search_btn->setPadding(8.0f);
