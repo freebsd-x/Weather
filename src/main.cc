@@ -1,275 +1,372 @@
-// Weather.xapp — current conditions + 3-day forecast via com.freebsdx.Weather.
+// Weather — now, the next hours and the days after, for a few places. The desktop asks
+// wttr.in and keeps the last report of each (com.freebsdx.Weather); it's read here, in the
+// sandbox (report.h). The first place is the one whose weather the desktop shows.
 
-#include <xkit/application.h>
-#include <xkit/widget.h>
-#include <xkit/xbus_client.h>
-#include <shared/protocol.h>
+#include "report.h"
+#include "shared/protocol.h"
+#include "xkit/app_settings.h"
+#include "xkit/application.h"
+#include "xkit/list_view.h"
+#include "xkit/widget.h"
+#include "xkit/xbus_client.h"
 
-#include <cstdio>
+#include <chrono>
 #include <cstring>
+#include <ctime>
+#include <memory>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
 
 using namespace fbx::xkit;
-using namespace fbx::xrender;
 using namespace fbx::shared;
 
-// ── Background color from temperature ────────────────────────────────────────
+namespace {
 
-static Color tempColor(int temp_c) noexcept {
-    if (temp_c >= 30) return {0.55f, 0.25f, 0.10f, 1.0f};
-    if (temp_c >= 20) return {0.25f, 0.35f, 0.55f, 1.0f};
-    if (temp_c >= 10) return {0.15f, 0.28f, 0.42f, 1.0f};
-    return {0.12f, 0.18f, 0.35f, 1.0f};
-}
+using Widgets = std::vector<std::shared_ptr<Widget>>;
+constexpr Color kText{0.95f, 0.96f, 1.0f, 1.0f}, kDim{0.66f, 0.7f, 0.8f, 1.0f}, kCard{0.14f, 0.16f, 0.23f, 1.0f};
+constexpr size_t kMostPlaces = 8, kMostSaved = 215;         // (what a setting holds)
+constexpr float kSide = 210.0f;
 
-// ── Short weekday from YYYY-MM-DD ─────────────────────────────────────────────
+struct Place {
+    std::string city;                                       // as it's asked for
+    std::optional<weather::Report> report;
+    int64_t when = 0;
+    bool old = false, asked = false;
+};
 
-static std::string shortDay(const std::string& date) noexcept {
-    if (date.size() < 10) return date;
-    struct tm tm{};
-    int y, m, d;
-    if (std::sscanf(date.c_str(), "%d-%d-%d", &y, &m, &d) != 3) return date;
-    tm.tm_year = y - 1900; tm.tm_mon = m - 1; tm.tm_mday = d;
-    mktime(&tm);
-    const char* days[] = {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
-    return days[tm.tm_wday % 7];
-}
+std::string shown(const std::string& city) { return city == "auto" ? "Here" : city; }
 
-// ── Main ──────────────────────────────────────────────────────────────────────
+class Weather {
+public:
+    std::shared_ptr<Widget> build() {
+        field_ = std::make_shared<TextInputWidget>();
+        field_->setPlaceholder("Add a place");
+        field_->setAccessibilityLabel("Add a place");
+        field_->setFontSize(14.0f);
+        field_->setFixedSize((kSide - 24.0f) * textScale(), 36.0f * textScale());
+        field_->setPadding(8);
+        field_->setCrossAxisAlignment(CrossAxisAlignment::Center);
+        field_->setBackgroundColor({0.16f, 0.19f, 0.26f, 1.0f});
+        field_->setBorderRadius(8);
+        field_->setOnSubmit([this](const std::string&) { XApplication::post([this] { add(); }); });
+        auto top = std::make_shared<FlexRow>(Widgets{field_});
+        top->setPadding(12);
 
-int main(int /*argc*/, char* /*argv*/[]) {
-    // ── Location bar ──────────────────────────────────────────────────────────
-    auto loc_input = std::make_shared<TextInputWidget>("");
-    loc_input->setPlaceholder("Enter city…");   // a hint, not its text: typing appended to it
-    loc_input->setFlexGrow(1.0f);
+        list_ = std::make_shared<ListViewWidget>();
+        list_->setPlain(true);
+        list_->setAccessibilityLabel("Places");
+        list_->setOnOpen([this](size_t i) { if (i < places_.size()) { at_ = i; show(); } });
+        auto scroll = std::make_shared<ScrollViewWidget>(list_);
+        scroll->setFlexGrow(1.0f);
+        unit_text_ = label("", 13.0f, kText);
+        unit_ = std::make_shared<ButtonWidget>(unit_text_, [this] {
+            fahrenheit_ = !fahrenheit_;
+            AppSettings::save("unit", fahrenheit_ ? "f" : "c");
+            show();
+        });
+        unit_->setPadding(8);
+        auto foot = std::make_shared<FlexRow>(Widgets{unit_});
+        foot->setPadding(12);
+        auto side = std::make_shared<FlexColumn>(Widgets{top, scroll, foot});
+        side->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+        side->setBackgroundColor({0.07f, 0.09f, 0.13f, 1.0f});
+        side->setFixedSize(kSide * textScale(), 0);
 
-    auto on_search = std::make_shared<std::function<void()>>();
-    loc_input->setOnSubmit([on_search](const std::string&) { if (*on_search) (*on_search)(); });
-    auto search_btn = std::make_shared<ButtonWidget>("Search",
-        [on_search]() { if (*on_search) (*on_search)(); });
-    search_btn->setPadding(8.0f);
-    search_btn->setBackgroundColor(Color{0.22f, 0.35f, 0.60f, 1.0f});
-    search_btn->setColor(Color{1.0f, 1.0f, 1.0f, 1.0f});
-
-    auto loc_row = std::make_shared<FlexRow>();
-    loc_row->setGap(8.0f);
-    loc_row->setPadding(12.0f);
-    loc_row->setCrossAxisAlignment(CrossAxisAlignment::Center);
-    loc_row->addChild(loc_input);
-    loc_row->addChild(search_btn);
-
-    // ── Main card (temperature + condition) ───────────────────────────────────
-    auto temp_lbl = std::make_shared<TextWidget>("--°C", 64.0f);
-    temp_lbl->setFontWeight(300);
-    temp_lbl->setColor(Color{1.0f, 1.0f, 1.0f, 1.0f});
-
-    auto icon_lbl = std::make_shared<TextWidget>("🌡", 48.0f);
-
-    auto temp_icon_row = std::make_shared<FlexRow>();
-    temp_icon_row->setGap(16.0f);
-    temp_icon_row->setCrossAxisAlignment(CrossAxisAlignment::Center);
-    temp_icon_row->setMainAxisAlignment(MainAxisAlignment::Center);
-    temp_icon_row->addChild(temp_lbl);
-    temp_icon_row->addChild(icon_lbl);
-
-    auto cond_lbl = std::make_shared<TextWidget>("Fetching…", 16.0f);
-    cond_lbl->setColor(Color{0.85f, 0.88f, 1.00f, 1.0f});
-
-    auto city_lbl = std::make_shared<TextWidget>("", 12.0f);
-    city_lbl->setColor(Color{0.82f, 0.85f, 0.95f, 1.0f});   // (readable on each of tempColor's)
-
-    auto updated_lbl = std::make_shared<TextWidget>("", 10.0f);
-    updated_lbl->setColor(Color{0.82f, 0.85f, 0.95f, 1.0f});
-
-    auto card_col = std::make_shared<FlexColumn>();
-    card_col->setPadding(20.0f);
-    card_col->setGap(6.0f);
-    card_col->setCrossAxisAlignment(CrossAxisAlignment::Center);
-    card_col->addChild(temp_icon_row);
-    card_col->addChild(cond_lbl);
-    card_col->addChild(city_lbl);
-    card_col->addChild(updated_lbl);
-
-    auto card = std::make_shared<ContainerWidget>(card_col);
-    card->setBackgroundColor(tempColor(0));
-    card->setMarginAll(12.0f);
-
-    // ── Details grid ──────────────────────────────────────────────────────────
-    auto mk_detail = [](const char* label) {
-        auto col = std::make_shared<FlexColumn>();
-        col->setGap(2.0f);
-        col->setCrossAxisAlignment(CrossAxisAlignment::Center);
-        col->setFlexGrow(1.0f);
-
-        auto lbl = std::make_shared<TextWidget>(std::string(label), 10.0f);
-        lbl->setColor(Color{0.50f, 0.52f, 0.65f, 1.0f});
-
-        auto val = std::make_shared<TextWidget>("--", 14.0f);
-        val->setFontWeight(600);
-        val->setColor(Color{0.88f, 0.90f, 1.00f, 1.0f});
-
-        col->addChild(val);
-        col->addChild(lbl);
-        return std::make_pair(col, val);
-    };
-
-    auto [hum_col,  hum_val]  = mk_detail("Humidity");
-    auto [wind_col, wind_val] = mk_detail("Wind");
-    auto [feel_col, feel_val] = mk_detail("Feels Like");
-    auto [uv_col,   uv_val]   = mk_detail("UV Index");
-
-    auto details_row = std::make_shared<FlexRow>();
-    details_row->setPadding(12.0f);
-    details_row->setBackgroundColor(Color{0.14f, 0.15f, 0.22f, 1.0f});
-    details_row->setMarginAll(12.0f);
-    details_row->addChild(hum_col);
-    details_row->addChild(wind_col);
-    details_row->addChild(feel_col);
-    details_row->addChild(uv_col);
-
-    // ── 3-day forecast row ────────────────────────────────────────────────────
-    auto forecast_row = std::make_shared<FlexRow>();
-    forecast_row->setPadding(12.0f);
-    forecast_row->setGap(4.0f);
-    forecast_row->setMarginAll(12.0f);
-
-    struct FcDay {
-        std::shared_ptr<TextWidget> day_lbl, icon_lbl, max_lbl, min_lbl;
-        std::shared_ptr<FlexColumn> col;
-    };
-    std::vector<FcDay> fc_days(3);
-    for (int i = 0; i < 3; ++i) {
-        auto& fd = fc_days[static_cast<size_t>(i)];
-        fd.day_lbl  = std::make_shared<TextWidget>("---", 11.0f);
-        fd.day_lbl->setColor(Color{0.60f, 0.62f, 0.75f, 1.0f});
-
-        fd.icon_lbl = std::make_shared<TextWidget>("🌡", 22.0f);
-
-        fd.max_lbl  = std::make_shared<TextWidget>("--°", 13.0f);
-        fd.max_lbl->setFontWeight(600);
-        fd.max_lbl->setColor(Color{0.92f, 0.93f, 1.00f, 1.0f});
-
-        fd.min_lbl  = std::make_shared<TextWidget>("--°", 11.0f);
-        fd.min_lbl->setColor(Color{0.55f, 0.58f, 0.72f, 1.0f});
-
-        fd.col = std::make_shared<FlexColumn>();
-        fd.col->setGap(3.0f);
-        fd.col->setCrossAxisAlignment(CrossAxisAlignment::Center);
-        fd.col->setFlexGrow(1.0f);
-        fd.col->setPadding(8.0f);
-        fd.col->setBackgroundColor(Color{0.14f, 0.15f, 0.22f, 1.0f});
-        fd.col->addChild(fd.day_lbl);
-        fd.col->addChild(fd.icon_lbl);
-        fd.col->addChild(fd.max_lbl);
-        fd.col->addChild(fd.min_lbl);
-
-        forecast_row->addChild(fd.col);
-        if (i < 2) forecast_row->addChild(std::make_shared<Spacer>(8, 1));
+        main_ = std::make_shared<FlexColumn>();
+        main_->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+        main_->setPadding(16);
+        main_->setGap(12);
+        auto all = std::make_shared<ScrollViewWidget>(main_);
+        all->setFlexGrow(1.0f);
+        status_ = label("", 12.0f, kDim);
+        status_->setFlexGrow(1.0f);
+        desktop_ = button("Show on the Desktop", [this] { toDesktop(); });
+        remove_ = button("Remove", [this] { remove(); });
+        auto again = button("Refresh", [this] { if (at_ < places_.size()) ask(places_[at_].city, true); });
+        footer_ = std::make_shared<FlexRow>();
+        footer_->setPadding(8);
+        footer_->setGap(8);
+        footer_->setCrossAxisAlignment(CrossAxisAlignment::Center);
+        footer_->setBackgroundColor({0.07f, 0.07f, 0.1f, 1.0f});
+        fill_footer_ = [this, again] {
+            footer_->clearChildren();
+            footer_->addChild(status_);
+            if (at_ > 0 && at_ < places_.size()) { footer_->addChild(desktop_); footer_->addChild(remove_); }
+            footer_->addChild(again);
+        };
+        auto right = std::make_shared<FlexColumn>(Widgets{all, footer_});
+        right->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+        right->setFlexGrow(1.0f);
+        auto root = std::make_shared<FlexRow>(Widgets{side, right});
+        root->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+        root->setBackgroundColor({0.09f, 0.11f, 0.16f, 1.0f});
+        places_.push_back({});                              // the desktop's: which, it will say
+        show();
+        return root;
     }
 
-    // ── Root ──────────────────────────────────────────────────────────────────
-    auto root_col = std::make_shared<FlexColumn>();
-    root_col->addChild(loc_row);
-    root_col->addChild(card);
-    root_col->addChild(details_row);
-    root_col->addChild(forecast_row);
-
-    auto root = std::make_shared<ContainerWidget>(root_col);
-    root->setBackgroundColor(Color{0.10f, 0.11f, 0.17f, 1.0f});
-
-    return XApplication::Run(root, "/tmp/freebsdx.sock", false, false,
-        [&](XBusClient& xbus) {
-            XApplication::setTitle("Weather");
-
-            // ── Apply incoming WeatherCondition ───────────────────────────────
-            auto apply_current = [card, temp_lbl, icon_lbl, cond_lbl,
-                                   city_lbl, updated_lbl,
-                                   hum_val, wind_val, feel_val, uv_val](
-                    const WeatherCondition& w) {
-                char tbuf[16];
-                std::snprintf(tbuf, sizeof(tbuf), "%d°C", w.temp_c_);
-                temp_lbl->setText(tbuf);
-                icon_lbl->setText(w.icon_[0] ? w.icon_ : "🌡");
-                cond_lbl->setText(w.condition_[0] ? w.condition_ : "Unknown");
-                city_lbl->setText(w.city_[0] ? w.city_ : "");
-
-                time_t now = std::time(nullptr);
-                char ts[12];
-                std::strftime(ts, sizeof(ts), "%H:%M", std::localtime(&now));
-                updated_lbl->setText(std::string("Updated ") + ts);
-
-                char buf[32];
-                std::snprintf(buf, sizeof(buf), "%u%%", w.humidity_);
-                hum_val->setText(buf);
-                std::snprintf(buf, sizeof(buf), "%u km/h %s", w.wind_kph_, w.wind_dir_);
-                wind_val->setText(buf);
-                std::snprintf(buf, sizeof(buf), "%d°C", w.feels_c_);
-                feel_val->setText(buf);
-                std::snprintf(buf, sizeof(buf), "%u", w.uv_index_);
-                uv_val->setText(buf);
-
-                card->setBackgroundColor(tempColor(w.temp_c_));
-            };
-
-            // ── Apply incoming forecast page ──────────────────────────────────
-            auto apply_forecast = [&fc_days](const WeatherForecastPage& fp) {
-                if (fp.count_ == 0 || fp.page_ >= 3) return;
-                auto& fd = fc_days[fp.page_];
-                const auto& d = fp.day_;
-                fd.day_lbl->setText(d.date_[0] ? shortDay(d.date_) : "---");
-                fd.icon_lbl->setText(d.icon_[0] ? d.icon_ : "🌡");
-                char buf[8];
-                std::snprintf(buf, sizeof(buf), "%d°", d.max_c_);
-                fd.max_lbl->setText(buf);
-                std::snprintf(buf, sizeof(buf), "%d°", d.min_c_);
-                fd.min_lbl->setText(buf);
-            };
-
-            // ── Fetch on startup ──────────────────────────────────────────────
-            xbus.Call("com.freebsdx.Weather",
-                static_cast<uint32_t>(WeatherOpcode::GetCurrent), {},
-                [apply_current](const XBusMessage& r) {
-                    WeatherCondition w{};
-                    std::memcpy(&w, r.payload_, sizeof(w));
-                    apply_current(w);
-                });
-
-            for (uint32_t day = 0; day < 3; ++day) {
-                xbus.Call("com.freebsdx.Weather",
-                    static_cast<uint32_t>(WeatherOpcode::GetForecast),
-                    {reinterpret_cast<const uint8_t*>(&day), sizeof(day)},
-                    [apply_forecast](const XBusMessage& r) {
-                        WeatherForecastPage fp{};
-                        std::memcpy(&fp, r.payload_, sizeof(fp));
-                        apply_forecast(fp);
-                    });
-            }
-
-            // ── Search button ─────────────────────────────────────────────────
-            *on_search = [&xbus, loc_input]() {
-                std::string city = loc_input->text();
-                if (city.empty()) return;
-                WeatherSetLocationRequest req{};
-                std::strncpy(req.city_, city.c_str(), sizeof(req.city_) - 1);
-                xbus.Call("com.freebsdx.Weather",
-                    static_cast<uint32_t>(WeatherOpcode::SetLocation),
-                    {reinterpret_cast<const uint8_t*>(&req), sizeof(req)},
-                    nullptr);
-            };
-
-            // ── WeatherChanged broadcast ──────────────────────────────────────
-            xbus.OnBroadcast([apply_current, apply_forecast](const XBusMessage& msg) {
-                if (std::strcmp(msg.service_name_, "com.freebsdx.Weather") != 0) return;
-
-                if (msg.opcode_ == static_cast<uint32_t>(WeatherOpcode::WeatherChanged)) {
-                    WeatherCondition w{};
-                    std::memcpy(&w, msg.payload_, sizeof(w));
-                    apply_current(w);
-                } else if (msg.opcode_ == static_cast<uint32_t>(WeatherOpcode::GetForecast)) {
-                    WeatherForecastPage fp{};
-                    std::memcpy(&fp, msg.payload_, sizeof(fp));
-                    apply_forecast(fp);
-                }
-            });
+    void start(XBusClient& bus) {
+        XApplication::setTitle("Weather");
+        bus.OnBroadcast([this](const XBusMessage& m) {
+            if (std::strncmp(m.service_name_, "com.freebsdx.Weather", sizeof(m.service_name_)) == 0 && m.opcode_ == static_cast<uint32_t>(WeatherOpcode::WeatherChanged)) ask("");
         });
+        AppSettings::load("unit", [this](const std::string& v) { fahrenheit_ = v == "f"; show(); });
+        AppSettings::load("places", [this](const std::string& v) {
+            for (size_t i = 0; i < v.size() && places_.size() < kMostPlaces;) {
+                const size_t end = std::min(v.find('|', i), v.size());
+                if (end > i && find(v.substr(i, end - i)) == places_.size()) { places_.push_back({v.substr(i, end - i), {}, 0, false, false}); ask(places_.back().city); }
+                i = end + 1;
+            }
+            show();
+        });
+        XApplication::setOnFrame([this] {
+            const auto now = std::time(nullptr);
+            if (now / 60 != minute_) { minute_ = now / 60; show(); }
+            for (const auto& p : places_) if (p.when && now - p.when > 30 * 60 && now - asked_at_ > 5 * 60) { askAll(); break; }
+        });
+        ask("");
+    }
+
+private:
+    static std::shared_ptr<TextWidget> label(const std::string& s, float size, Color c, uint32_t weight = 400) {
+        auto t = std::make_shared<TextWidget>(s, size);
+        t->setColor(c);
+        t->setFontWeight(weight);
+        return t;
+    }
+    static std::shared_ptr<ButtonWidget> button(const std::string& s, std::function<void()> f) {
+        auto b = std::make_shared<ButtonWidget>(std::make_shared<TextWidget>(s, 13.0f), std::move(f));
+        b->setPadding(8);
+        return b;
+    }
+    static std::shared_ptr<Widget> gap() { return std::make_shared<Spacer>(1, 1, true); }
+    static std::shared_ptr<FlexColumn> card(Widgets in, CrossAxisAlignment a = CrossAxisAlignment::Center) {
+        auto c = std::make_shared<FlexColumn>(std::move(in));
+        c->setPadding(12);
+        c->setGap(5);
+        c->setCrossAxisAlignment(a);
+        c->setBackgroundColor(kCard);
+        c->setBorderRadius(10);
+        return c;
+    }
+    static std::shared_ptr<FlexRow> evenly(Widgets in) {
+        for (const auto& w : in) w->setFlexGrow(1.0f);
+        auto r = std::make_shared<FlexRow>(std::move(in));
+        r->setGap(8);
+        r->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+        return r;
+    }
+    [[nodiscard]] std::string degrees(weather::Degrees d) const { return std::to_string(fahrenheit_ ? d.f : d.c) + "°"; }
+    [[nodiscard]] std::string wind(int kph) const { return fahrenheit_ ? std::to_string(static_cast<int>(kph / 1.609 + 0.5)) + " mph" : std::to_string(kph) + " km/h"; }
+    [[nodiscard]] std::string wet(double mm) const {
+        char s[24];
+        if (fahrenheit_) std::snprintf(s, sizeof(s), "%.2f in", mm / 25.4);
+        else std::snprintf(s, sizeof(s), mm < 10 ? "%.1f mm" : "%.0f mm", mm);
+        return s;
+    }
+
+    // ── Places ───────────────────────────────────────────────────────────────
+
+    [[nodiscard]] size_t find(const std::string& city) const {
+        size_t i = 0;
+        while (i < places_.size() && places_[i].city != city) ++i;
+        return i;
+    }
+    // "" is the desktop's. `then`: what to do with the answer instead.
+    void ask(const std::string& city, bool fresh = false, std::function<void(Place)> then = {}) {
+        auto* bus = XApplication::getBus();
+        if (!bus) return;
+        asked_at_ = std::time(nullptr);
+        WeatherReportRequest req{};
+        req.fresh_ = fresh ? 1 : 0;
+        std::memcpy(req.city_, city.data(), std::min(city.size(), sizeof(req.city_) - 1));
+        if (fresh) say("Asking again…");
+        bus->Call("com.freebsdx.Weather", static_cast<uint32_t>(WeatherOpcode::Report), {reinterpret_cast<const uint8_t*>(&req), sizeof(req)},
+                  [this, city, then = std::move(then)](const XBusMessage& m) {
+                      WeatherReportReply r{};
+                      std::memcpy(&r, m.payload_, sizeof(r));
+                      r.city_[sizeof(r.city_) - 1] = '\0';
+                      const auto fd = XApplication::getBus()->takeIncomingFd();
+                      Place p{r.city_, {}, r.when_, r.old_ != 0, true};
+                      struct stat st{};
+                      if (r.when_ && fd.isValid() && ::fstat(fd.get(), &st) == 0 && st.st_size > 0 && st.st_size <= (1 << 20)) {
+                          std::string json(static_cast<size_t>(st.st_size), '\0');
+                          if (::pread(fd.get(), json.data(), json.size(), 0) == st.st_size) p.report = weather::read(json, r.when_);
+                      }
+                      if (then) { then(std::move(p)); return; }
+                      const size_t i = city.empty() ? 0 : find(city);
+                      if (i >= places_.size()) return;
+                      if (i == 0)                            // (the desktop's, and one of the others too: once is enough)
+                          for (size_t k = 1; k < places_.size(); ++k)
+                              if (places_[k].city == p.city) { places_.erase(places_.begin() + static_cast<long>(k)); if (at_ >= k) at_ = at_ == k ? 0 : at_ - 1; save(); break; }
+                      if (!p.report && places_[i].report) { places_[i].old = true; show(); return; }
+                      places_[i] = std::move(p);
+                      show();
+                  });
+    }
+    void askAll() {
+        ask("");
+        for (size_t i = 1; i < places_.size(); ++i) ask(places_[i].city);
+    }
+    [[nodiscard]] std::string saved() const {
+        std::string s;
+        for (size_t i = 1; i < places_.size(); ++i) s += (s.empty() ? "" : "|") + places_[i].city;
+        return s;
+    }
+    void save() const { AppSettings::save("places", saved()); }
+
+    void add() {
+        const std::string city = field_->text();
+        if (city.find_first_not_of(' ') == std::string::npos) return;
+        if (places_.size() >= kMostPlaces || saved().size() + city.size() + 1 > kMostSaved) { say("There's no room for more places. Remove one first."); return; }
+        say("Looking for “" + city + "”…");
+        ask(city, false, [this, city](Place p) {
+            if (!p.report) { say("There's no weather for “" + city + "”. Is it spelled right, and is there a connection?"); return; }
+            if (const size_t i = find(p.city); i < places_.size()) at_ = i;
+            else { places_.push_back(std::move(p)); at_ = places_.size() - 1; save(); }
+            field_->setText("");
+            show();
+        });
+    }
+    void remove() {
+        if (at_ == 0 || at_ >= places_.size()) return;
+        places_.erase(places_.begin() + static_cast<long>(at_));
+        at_ = std::min(at_, places_.size() - 1);
+        save();
+        show();
+    }
+    void toDesktop() {
+        if (at_ == 0 || at_ >= places_.size()) return;
+        WeatherSetLocationRequest req{};
+        std::strncpy(req.city_, places_[at_].city.c_str(), sizeof(req.city_) - 1);
+        XApplication::getBus()->Call("com.freebsdx.Weather", static_cast<uint32_t>(WeatherOpcode::SetLocation), {reinterpret_cast<const uint8_t*>(&req), sizeof(req)}, nullptr);
+        std::swap(places_[0], places_[at_]);
+        at_ = 0;
+        save();
+        show();
+        say("The desktop shows the weather of “" + shown(places_[0].city) + "” now.");
+    }
+
+    // ── The window ───────────────────────────────────────────────────────────
+
+    void say(const std::string& s) { status_->setText(s); XApplication::requestFrame(); }
+
+    void show() {
+        const auto now = static_cast<int64_t>(std::time(nullptr));
+        unit_text_->setText(fahrenheit_ ? "In °F" : "In °C");
+        unit_->setAccessibilityLabel(fahrenheit_ ? "Show degrees Celsius" : "Show degrees Fahrenheit");
+        std::vector<ListRow> rows;
+        for (const auto& p : places_) rows.push_back({p.city.empty() ? "…" : shown(p.city), ListRow::Icon::None, p.report ? degrees(p.report->temp) : "", false});
+        list_->setRows(std::move(rows));
+        at_ = std::min(at_, places_.size() - 1);
+        list_->setCurrent(at_);
+        fill_footer_();
+        main_->clearChildren();
+        const Place& p = places_[at_];
+        if (!p.report) {
+            main_->addChild(label(p.asked ? "There's no weather for “" + shown(p.city) + "” yet." : "Asking…", 16.0f, kText));
+            if (p.asked) main_->addChild(label("It comes over the network. “Refresh” tries again.", 13.0f, kDim));
+            say("");
+            return;
+        }
+        const weather::Report& r = *p.report;
+        const bool dark = weather::dark(r, now);
+        const auto days = weather::daysFrom(r, now);
+        const bool over = now - p.when > 6 * 3600;           // (what was "now" isn't any more)
+
+        auto big = std::make_shared<FlexColumn>(Widgets{label(shown(p.city), 22.0f, kText, 600), label(r.near, 12.0f, kDim),
+                                                        label(over ? "At " + stamp(p.when) : r.text, 15.0f, kText)});
+        big->setGap(4);
+        auto temps = std::make_shared<FlexColumn>(Widgets{label(degrees(r.temp), 52.0f, kText, 300), label("Feels like " + degrees(r.feels), 12.0f, kDim)});
+        temps->setCrossAxisAlignment(CrossAxisAlignment::End);
+        auto head = std::make_shared<FlexRow>(Widgets{big, gap(), label(weather::icon(r.code, dark), 46.0f, kText), temps});
+        head->setGap(16);
+        head->setPadding(18);
+        head->setCrossAxisAlignment(CrossAxisAlignment::Center);
+        head->setBorderRadius(12);
+        head->setBackgroundColor(dark ? Color{0.12f, 0.15f, 0.3f, 1.0f} : r.temp.c >= 28 ? Color{0.5f, 0.27f, 0.12f, 1.0f} : r.temp.c >= 15 ? Color{0.17f, 0.36f, 0.56f, 1.0f} : Color{0.16f, 0.3f, 0.46f, 1.0f});
+        main_->addChild(head);
+
+        auto fact = [&](const std::string& what, const std::string& is) { return card({label(is, 15.0f, kText, 600), label(what, 11.0f, kDim)}); };
+        const weather::Day* today = days.empty() ? nullptr : &days.front();
+        Widgets facts{fact(r.wind_from.empty() ? "Wind" : "Wind, " + r.wind_from, wind(r.wind_kph)), fact("Humidity", std::to_string(r.humidity) + "%")};
+        if (today) {
+            facts.insert(facts.begin(), fact("Rain", std::to_string(today->rain) + "%"));
+            facts.push_back(fact("Sunrise", today->sunrise.empty() ? "—" : today->sunrise));
+            facts.push_back(fact("Sunset", today->sunset.empty() ? "—" : today->sunset));
+        }
+        facts.push_back(fact("UV index", std::to_string(r.uv)));
+        main_->addChild(evenly(std::move(facts)));
+
+        if (const auto hours = weather::next(r, now, 8); !hours.empty()) {
+            main_->addChild(label("Next hours", 13.0f, kDim, 600));
+            Widgets in;
+            for (const auto& h : hours) {
+                const auto day = std::find_if(r.days.begin(), r.days.end(), [&](const weather::Day& d) { return h.at >= d.at && h.at < d.at + 86400; });
+                const std::string t = weather::clock(h.at);
+                const bool night = day != r.days.end() && !day->sunrise.empty() && !day->sunset.empty() && (t < day->sunrise || t >= day->sunset);
+                in.push_back(card({label(t == "00:00" ? weather::weekday(h.at).substr(0, 3) : t, 11.0f, kDim), label(weather::icon(h.code, night), 20.0f, kText),
+                                   label(degrees(h.temp), 15.0f, kText, 600), label(std::to_string(h.rain) + "%", 11.0f, h.rain >= 30 ? Color{0.5f, 0.75f, 1.0f, 1.0f} : kDim),
+                                   label(wind(h.wind_kph), 10.0f, kDim)}));
+            }
+            main_->addChild(evenly(std::move(in)));
+        }
+        if (!days.empty()) {
+            main_->addChild(label("Days", 13.0f, kDim, 600));
+            Widgets in;
+            for (const auto& d : days) {
+                const bool is_today = now + r.offset >= d.at;
+                auto cell = [](const std::shared_ptr<Widget>& w, float width) { auto b = std::make_shared<FlexRow>(Widgets{w}); b->setFixedSize(width * textScale(), 0); return b; };
+                auto row = std::make_shared<FlexRow>(Widgets{cell(label(is_today ? "Today" : weather::weekday(d.at), 14.0f, kText, 600), 100), cell(label(weather::icon(d.code, false), 18.0f, kText), 34),
+                                                             label(d.text, 13.0f, kDim), gap(), cell(label(std::to_string(d.rain) + "%  " + (d.mm > 0 ? wet(d.mm) : ""), 12.0f, d.rain >= 30 ? Color{0.5f, 0.75f, 1.0f, 1.0f} : kDim), 96),
+                                                             cell(label(wind(d.wind_kph), 12.0f, kDim), 64), cell(label(degrees(d.high), 14.0f, kText, 600), 34), cell(label(degrees(d.low), 14.0f, kDim), 34)});
+                row->setPadding(12);
+                row->setGap(8);
+                row->setCrossAxisAlignment(CrossAxisAlignment::Center);
+                row->setBackgroundColor(kCard);
+                row->setBorderRadius(10);
+                in.push_back(row);
+            }
+            auto col = std::make_shared<FlexColumn>(std::move(in));
+            col->setGap(6);
+            col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+            main_->addChild(col);
+        } else {
+            main_->addChild(label("The days it told about are over.", 13.0f, kDim));
+        }
+        say((p.old ? "No connection. This is from " : "From wttr.in, ") + stamp(p.when));
+    }
+
+    // "21:40", or with its day if that isn't today.
+    static std::string stamp(int64_t when) {
+        const std::time_t t = when, now = std::time(nullptr);
+        std::tm a{}, b{};
+        char s[40] = "";
+        if (!::localtime_r(&t, &a) || !::localtime_r(&now, &b)) return s;
+        std::strftime(s, sizeof(s), a.tm_yday == b.tm_yday && a.tm_year == b.tm_year ? "%H:%M" : "%A, %H:%M", &a);
+        return s;
+    }
+
+    std::vector<Place> places_;
+    size_t at_ = 0;
+    bool fahrenheit_ = false;
+    int64_t minute_ = 0, asked_at_ = 0;
+    std::function<void()> fill_footer_;
+    std::shared_ptr<TextInputWidget> field_;
+    std::shared_ptr<ListViewWidget> list_;
+    std::shared_ptr<FlexColumn> main_;
+    std::shared_ptr<FlexRow> footer_;
+    std::shared_ptr<TextWidget> status_, unit_text_;
+    std::shared_ptr<ButtonWidget> unit_, desktop_, remove_;
+};
+
+}  // namespace
+
+int main() {
+    ::tzset();                                              // (before the sandbox)
+    Weather app;
+    const auto root = app.build();
+    return XApplication::Run(root, "/tmp/freebsdx.sock", false, false, [&app](XBusClient& bus) { app.start(bus); });
 }
