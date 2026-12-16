@@ -76,10 +76,10 @@ int main(int /*argc*/, char* /*argv*/[]) {
     cond_lbl->setColor(Color{0.85f, 0.88f, 1.00f, 1.0f});
 
     auto city_lbl = std::make_shared<TextWidget>("", 12.0f);
-    city_lbl->setColor(Color{0.65f, 0.70f, 0.85f, 1.0f});
+    city_lbl->setColor(Color{0.82f, 0.85f, 0.95f, 1.0f});   // (readable on each of tempColor's)
 
     auto updated_lbl = std::make_shared<TextWidget>("", 10.0f);
-    updated_lbl->setColor(Color{0.50f, 0.55f, 0.70f, 1.0f});
+    updated_lbl->setColor(Color{0.82f, 0.85f, 0.95f, 1.0f});
 
     auto card_col = std::make_shared<FlexColumn>();
     card_col->setPadding(20.0f);
