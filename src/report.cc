@@ -1,4 +1,5 @@
 #include "report.h"
+#include "shared/icons.h"
 
 #include <algorithm>
 #include <cmath>
@@ -244,16 +245,16 @@ bool dark(const Report& r, int64_t now) {
 
 const char* icon(int code, bool dark) {
     switch (code) {
-        case 113: return dark ? "☾" : "☀";
-        case 116: return dark ? "☁" : "⛅";
-        case 119: case 122: return "☁";
-        case 143: case 248: case 260: return "🌫";
-        case 200: case 386: case 389: case 392: case 395: return "⛈";
-        case 176: case 263: case 266: case 293: case 296: case 353: return dark ? "🌧" : "🌦";
-        case 299: case 302: case 305: case 308: case 356: case 359: return "🌧";
-        case 182: case 185: case 281: case 284: case 311: case 314: case 317: case 320: case 350: case 362: case 365: case 374: case 377: return "🌨";
-        case 179: case 227: case 230: case 323: case 326: case 329: case 332: case 335: case 338: case 368: case 371: return "❄";
-        default: return "🌡";
+        case 113: return dark ? ICON_MOON_SMALL : ICON_SUN;
+        case 116: return dark ? ICON_CLOUD : ICON_PARTLY_CLOUDY;
+        case 119: case 122: return ICON_CLOUD;
+        case 143: case 248: case 260: return ICON_FOG;
+        case 200: case 386: case 389: case 392: case 395: return ICON_STORM;
+        case 176: case 263: case 266: case 293: case 296: case 353: return dark ? ICON_RAIN : ICON_SHOWERS;
+        case 299: case 302: case 305: case 308: case 356: case 359: return ICON_RAIN;
+        case 182: case 185: case 281: case 284: case 311: case 314: case 317: case 320: case 350: case 362: case 365: case 374: case 377: return ICON_SNOW;
+        case 179: case 227: case 230: case 323: case 326: case 329: case 332: case 335: case 338: case 368: case 371: return ICON_SNOWFLAKE;
+        default: return ICON_THERMOMETER;
     }
 }
 
