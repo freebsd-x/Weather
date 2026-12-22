@@ -4,6 +4,8 @@
 
 #include "report.h"
 #include "shared/protocol.h"
+#include "xkit/translator.h"
+#include "xkit/local_time.h"
 #include "xkit/app_settings.h"
 #include "xkit/application.h"
 #include "xkit/list_view.h"
@@ -36,14 +38,14 @@ struct Place {
     bool old = false, asked = false;
 };
 
-std::string shown(const std::string& city) { return city == "auto" ? "Here" : city; }
+std::string shown(const std::string& city) { return city == "auto" ? fbx::xkit::tr("Here") : city; }
 
 class Weather {
 public:
     std::shared_ptr<Widget> build() {
         field_ = std::make_shared<TextInputWidget>();
-        field_->setPlaceholder("Add a place");
-        field_->setAccessibilityLabel("Add a place");
+        field_->setPlaceholder(fbx::xkit::tr("Add a place"));
+        field_->setAccessibilityLabel(fbx::xkit::tr("Add a place"));
         field_->setFontSize(14.0f);
         field_->setFixedSize((kSide - 24.0f) * textScale(), 36.0f * textScale());
         field_->setPadding(8);
@@ -56,7 +58,7 @@ public:
 
         list_ = std::make_shared<ListViewWidget>();
         list_->setPlain(true);
-        list_->setAccessibilityLabel("Places");
+        list_->setAccessibilityLabel(fbx::xkit::tr("Places"));
         list_->setOnOpen([this](size_t i) { if (i < places_.size()) { at_ = i; show(); } });
         auto scroll = std::make_shared<ScrollViewWidget>(list_);
         scroll->setFlexGrow(1.0f);
@@ -108,7 +110,7 @@ public:
     }
 
     void start(XBusClient& bus) {
-        XApplication::setTitle("Weather");
+        XApplication::setTitle(fbx::xkit::tr("Weather"));
         bus.OnBroadcast([this](const XBusMessage& m) {
             if (std::strncmp(m.service_name_, "com.freebsdx.Weather", sizeof(m.service_name_)) == 0 && m.opcode_ == static_cast<uint32_t>(WeatherOpcode::WeatherChanged)) ask("");
         });
@@ -131,13 +133,13 @@ public:
 
 private:
     static std::shared_ptr<TextWidget> label(const std::string& s, float size, Color c, uint32_t weight = 400) {
-        auto t = std::make_shared<TextWidget>(s, size);
+        auto t = std::make_shared<TextWidget>(fbx::xkit::tr(s), size);   // (in the desktop's language)
         t->setColor(c);
         t->setFontWeight(weight);
         return t;
     }
     static std::shared_ptr<ButtonWidget> button(const std::string& s, std::function<void()> f) {
-        auto b = std::make_shared<ButtonWidget>(std::make_shared<TextWidget>(s, 13.0f), std::move(f));
+        auto b = std::make_shared<ButtonWidget>(std::make_shared<TextWidget>(fbx::xkit::tr(s), 13.0f), std::move(f));
         b->setPadding(8);
         return b;
     }
@@ -221,9 +223,9 @@ private:
         const std::string city = field_->text();
         if (city.find_first_not_of(' ') == std::string::npos) return;
         if (places_.size() >= kMostPlaces || saved().size() + city.size() + 1 > kMostSaved) { say("There's no room for more places. Remove one first."); return; }
-        say("Looking for “" + city + "”…");
+        say(fbx::xkit::trf("Looking for “{0}”…", {city}));
         ask(city, false, [this, city](Place p) {
-            if (!p.report) { say("There's no weather for “" + city + "”. Is it spelled right, and is there a connection?"); return; }
+            if (!p.report) { say(fbx::xkit::trf("There's no weather for “{0}”. Is it spelled right, and is there a connection?", {city})); return; }
             if (const size_t i = find(p.city); i < places_.size()) at_ = i;
             else { places_.push_back(std::move(p)); at_ = places_.size() - 1; save(); }
             field_->setText("");
@@ -246,17 +248,17 @@ private:
         at_ = 0;
         save();
         show();
-        say("The desktop shows the weather of “" + shown(places_[0].city) + "” now.");
+        say(fbx::xkit::trf("The desktop shows the weather of “{0}” now.", {shown(places_[0].city)}));
     }
 
     // ── The window ───────────────────────────────────────────────────────────
 
-    void say(const std::string& s) { status_->setText(s); XApplication::requestFrame(); }
+    void say(const std::string& s) { status_->setText(fbx::xkit::tr(s)); XApplication::requestFrame(); }
 
     void show() {
         const auto now = static_cast<int64_t>(std::time(nullptr));
-        unit_text_->setText(fahrenheit_ ? "In °F" : "In °C");
-        unit_->setAccessibilityLabel(fahrenheit_ ? "Show degrees Celsius" : "Show degrees Fahrenheit");
+        unit_text_->setText(fbx::xkit::tr(fahrenheit_ ? "In °F" : "In °C"));
+        unit_->setAccessibilityLabel(fbx::xkit::tr(fahrenheit_ ? "Show degrees Celsius" : "Show degrees Fahrenheit"));
         std::vector<ListRow> rows;
         for (const auto& p : places_) rows.push_back({p.city.empty() ? "…" : shown(p.city), ListRow::Icon::None, p.report ? degrees(p.report->temp) : "", false});
         list_->setRows(std::move(rows));
@@ -266,7 +268,7 @@ private:
         main_->clearChildren();
         const Place& p = places_[at_];
         if (!p.report) {
-            main_->addChild(label(p.asked ? "There's no weather for “" + shown(p.city) + "” yet." : "Asking…", 16.0f, kText));
+            main_->addChild(label(p.asked ? fbx::xkit::trf("There's no weather for “{0}” yet.", {shown(p.city)}) : "Asking…", 16.0f, kText));
             if (p.asked) main_->addChild(label("It comes over the network. “Refresh” tries again.", 13.0f, kDim));
             say("");
             return;
@@ -277,9 +279,9 @@ private:
         const bool over = now - p.when > 6 * 3600;           // (what was "now" isn't any more)
 
         auto big = std::make_shared<FlexColumn>(Widgets{label(shown(p.city), 22.0f, kText, 600), label(r.near, 12.0f, kDim),
-                                                        label(over ? "At " + stamp(p.when) : r.text, 15.0f, kText)});
+                                                        label(over ? fbx::xkit::trf("At {0}", {stamp(p.when)}) : described(r.code, r.text), 15.0f, kText)});
         big->setGap(4);
-        auto temps = std::make_shared<FlexColumn>(Widgets{label(degrees(r.temp), 52.0f, kText, 300), label("Feels like " + degrees(r.feels), 12.0f, kDim)});
+        auto temps = std::make_shared<FlexColumn>(Widgets{label(degrees(r.temp), 52.0f, kText, 300), label(fbx::xkit::trf("Feels like {0}", {degrees(r.feels)}), 12.0f, kDim)});
         temps->setCrossAxisAlignment(CrossAxisAlignment::End);
         auto head = std::make_shared<FlexRow>(Widgets{big, gap(), label(weather::icon(r.code, dark), 46.0f, kText), temps});
         head->setGap(16);
@@ -291,7 +293,7 @@ private:
 
         auto fact = [&](const std::string& what, const std::string& is) { return card({label(is, 15.0f, kText, 600), label(what, 11.0f, kDim)}); };
         const weather::Day* today = days.empty() ? nullptr : &days.front();
-        Widgets facts{fact(r.wind_from.empty() ? "Wind" : "Wind, " + r.wind_from, wind(r.wind_kph)), fact("Humidity", std::to_string(r.humidity) + "%")};
+        Widgets facts{fact(r.wind_from.empty() ? fbx::xkit::tr("Wind") : fbx::xkit::trf("Wind, {0}", {r.wind_from}), wind(r.wind_kph)), fact("Humidity", std::to_string(r.humidity) + "%")};
         if (today) {
             facts.insert(facts.begin(), fact("Rain", std::to_string(today->rain) + "%"));
             facts.push_back(fact("Sunrise", today->sunrise.empty() ? "—" : today->sunrise));
@@ -320,7 +322,7 @@ private:
                 const bool is_today = now + r.offset >= d.at;
                 auto cell = [](const std::shared_ptr<Widget>& w, float width) { auto b = std::make_shared<FlexRow>(Widgets{w}); b->setFixedSize(width * textScale(), 0); return b; };
                 auto row = std::make_shared<FlexRow>(Widgets{cell(label(is_today ? "Today" : weather::weekday(d.at), 14.0f, kText, 600), 100), cell(label(weather::icon(d.code, false), 18.0f, kText), 34),
-                                                             label(d.text, 13.0f, kDim), gap(), cell(label(std::to_string(d.rain) + "%  " + (d.mm > 0 ? wet(d.mm) : ""), 12.0f, d.rain >= 30 ? Color{0.5f, 0.75f, 1.0f, 1.0f} : kDim), 96),
+                                                             label(described(d.code, d.text), 13.0f, kDim), gap(), cell(label(std::to_string(d.rain) + "%  " + (d.mm > 0 ? wet(d.mm) : ""), 12.0f, d.rain >= 30 ? Color{0.5f, 0.75f, 1.0f, 1.0f} : kDim), 96),
                                                              cell(label(wind(d.wind_kph), 12.0f, kDim), 64), cell(label(degrees(d.high), 14.0f, kText, 600), 34), cell(label(degrees(d.low), 14.0f, kDim), 34)});
                 row->setPadding(12);
                 row->setGap(8);
@@ -336,16 +338,34 @@ private:
         } else {
             main_->addChild(label("The days it told about are over.", 13.0f, kDim));
         }
-        say((p.old ? "No connection. This is from " : "From wttr.in, ") + stamp(p.when));
+        say(fbx::xkit::trf(p.old ? "No connection. This is from {0}" : "From wttr.in, {0}", {stamp(p.when)}));
     }
 
     // "21:40", or with its day if that isn't today.
+    // The sky in the desktop's language, by wttr.in's (WWO) code; its own words otherwise.
+    static std::string described(int code, const std::string& english) {
+        if (!fbx::xkit::korean()) return english;
+        static const std::pair<int, const char*> kKo[] = {
+            {113, "맑음"}, {116, "구름 조금"}, {119, "흐림"}, {122, "매우 흐림"}, {143, "옅은 안개"}, {176, "곳에 따라 비"},
+            {179, "곳에 따라 눈"}, {182, "곳에 따라 진눈깨비"}, {185, "곳에 따라 어는 이슬비"}, {200, "곳에 따라 뇌우"}, {227, "날림눈"},
+            {230, "눈보라"}, {248, "안개"}, {260, "어는 안개"}, {263, "곳에 따라 약한 이슬비"}, {266, "약한 이슬비"}, {281, "어는 이슬비"},
+            {284, "강한 어는 이슬비"}, {293, "곳에 따라 약한 비"}, {296, "약한 비"}, {299, "때때로 비"}, {302, "비"}, {305, "때때로 강한 비"},
+            {308, "강한 비"}, {311, "약한 어는 비"}, {314, "어는 비"}, {317, "약한 진눈깨비"}, {320, "진눈깨비"}, {323, "곳에 따라 약한 눈"},
+            {326, "약한 눈"}, {329, "곳에 따라 눈"}, {332, "눈"}, {335, "곳에 따라 많은 눈"}, {338, "많은 눈"}, {350, "싸락눈"},
+            {353, "약한 소나기"}, {356, "소나기"}, {359, "폭우"}, {362, "약한 진눈깨비 소나기"}, {365, "진눈깨비 소나기"},
+            {368, "약한 눈 소나기"}, {371, "눈 소나기"}, {374, "약한 우박"}, {377, "우박"}, {386, "곳에 따라 천둥을 동반한 약한 비"},
+            {389, "천둥을 동반한 비"}, {392, "곳에 따라 천둥을 동반한 약한 눈"}, {395, "천둥을 동반한 눈"}};
+        for (const auto& [c, ko] : kKo) if (c == code) return ko;
+        return english;
+    }
     static std::string stamp(int64_t when) {
         const std::time_t t = when, now = std::time(nullptr);
         std::tm a{}, b{};
         char s[40] = "";
         if (!::localtime_r(&t, &a) || !::localtime_r(&now, &b)) return s;
-        std::strftime(s, sizeof(s), a.tm_yday == b.tm_yday && a.tm_year == b.tm_year ? "%H:%M" : "%A, %H:%M", &a);
+        const bool today = a.tm_yday == b.tm_yday && a.tm_year == b.tm_year;
+        if (fbx::xkit::korean()) return fbx::xkit::localTime(a, "", today ? fbx::xkit::kClock : fbx::xkit::kWeekday | fbx::xkit::kClock, false);
+        std::strftime(s, sizeof(s), today ? "%H:%M" : "%A, %H:%M", &a);
         return s;
     }
 
