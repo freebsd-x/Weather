@@ -27,7 +27,9 @@ using namespace fbx::shared;
 namespace {
 
 using Widgets = std::vector<std::shared_ptr<Widget>>;
-constexpr Color kText{0.95f, 0.96f, 1.0f, 1.0f}, kDim{0.66f, 0.7f, 0.8f, 1.0f}, kCard{0.14f, 0.16f, 0.23f, 1.0f};
+constexpr ThemeRole kText = ThemeRole::Text, kDim = ThemeRole::TextSecondary, kCard = ThemeRole::Surface;
+// The head is coloured by the sky (night, hot, mild, cold), in either theme; its words are light on it.
+constexpr Color kOnSky{0.95f, 0.96f, 1.0f, 1.0f}, kOnSkyDim{0.78f, 0.82f, 0.9f, 1.0f};
 constexpr size_t kMostPlaces = 8, kMostSaved = 215;         // (what a setting holds)
 constexpr float kSide = 210.0f;
 
@@ -46,12 +48,12 @@ public:
         field_ = std::make_shared<TextInputWidget>();
         field_->setPlaceholder(fbx::xkit::tr("Add a place"));
         field_->setAccessibilityLabel(fbx::xkit::tr("Add a place"));
-        field_->setFontSize(14.0f);
+        field_->setFontSize(textSize(TextRole::Body));
         field_->setFixedSize((kSide - 24.0f) * textScale(), 36.0f * textScale());
         field_->setPadding(8);
         field_->setCrossAxisAlignment(CrossAxisAlignment::Center);
-        field_->setBackgroundColor({0.16f, 0.19f, 0.26f, 1.0f});
-        field_->setBorderRadius(8);
+        field_->setBackgroundColor(ThemeRole::Background);   // a field, set into the side
+        field_->setBorderRadius(radius::control);
         field_->setOnSubmit([this](const std::string&) { XApplication::post([this] { add(); }); });
         auto top = std::make_shared<FlexRow>(Widgets{field_});
         top->setPadding(12);
@@ -62,7 +64,7 @@ public:
         list_->setOnOpen([this](size_t i) { if (i < places_.size()) { at_ = i; show(); } });
         auto scroll = std::make_shared<ScrollViewWidget>(list_);
         scroll->setFlexGrow(1.0f);
-        unit_text_ = label("", 13.0f, kText);
+        unit_text_ = label("", textSize(TextRole::Body), kText);
         unit_ = std::make_shared<ButtonWidget>(unit_text_, [this] {
             fahrenheit_ = !fahrenheit_;
             AppSettings::save("unit", fahrenheit_ ? "f" : "c");
@@ -73,7 +75,7 @@ public:
         foot->setPadding(12);
         auto side = std::make_shared<FlexColumn>(Widgets{top, scroll, foot});
         side->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
-        side->setBackgroundColor({0.07f, 0.09f, 0.13f, 1.0f});
+        side->setBackgroundColor(ThemeRole::Surface);
         side->setFixedSize(kSide * textScale(), 0);
 
         main_ = std::make_shared<FlexColumn>();
@@ -82,7 +84,7 @@ public:
         main_->setGap(12);
         auto all = std::make_shared<ScrollViewWidget>(main_);
         all->setFlexGrow(1.0f);
-        status_ = label("", 12.0f, kDim);
+        status_ = label("", textSize(TextRole::Body), kDim);
         status_->setFlexGrow(1.0f);
         desktop_ = button("Show on the Desktop", [this] { toDesktop(); });
         remove_ = button("Remove", [this] { remove(); });
@@ -91,7 +93,7 @@ public:
         footer_->setPadding(8);
         footer_->setGap(8);
         footer_->setCrossAxisAlignment(CrossAxisAlignment::Center);
-        footer_->setBackgroundColor({0.07f, 0.07f, 0.1f, 1.0f});
+        footer_->setBackgroundColor(ThemeRole::Surface);
         fill_footer_ = [this, again] {
             footer_->clearChildren();
             footer_->addChild(status_);
@@ -103,7 +105,7 @@ public:
         right->setFlexGrow(1.0f);
         auto root = std::make_shared<FlexRow>(Widgets{side, right});
         root->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
-        root->setBackgroundColor({0.09f, 0.11f, 0.16f, 1.0f});
+        root->setBackgroundColor(ThemeRole::Background);
         places_.push_back({});                              // the desktop's: which, it will say
         show();
         return root;
@@ -132,14 +134,15 @@ public:
     }
 
 private:
-    static std::shared_ptr<TextWidget> label(const std::string& s, float size, Color c, uint32_t weight = 400) {
+    template <class C>   // a ThemeRole, or a Color on the sky
+    static std::shared_ptr<TextWidget> label(const std::string& s, float size, C c, uint32_t weight = 400) {
         auto t = std::make_shared<TextWidget>(fbx::xkit::tr(s), size);   // (in the desktop's language)
         t->setColor(c);
         t->setFontWeight(weight);
         return t;
     }
     static std::shared_ptr<ButtonWidget> button(const std::string& s, std::function<void()> f) {
-        auto b = std::make_shared<ButtonWidget>(std::make_shared<TextWidget>(fbx::xkit::tr(s), 13.0f), std::move(f));
+        auto b = std::make_shared<ButtonWidget>(std::make_shared<TextWidget>(fbx::xkit::tr(s), textSize(TextRole::Body)), std::move(f));
         b->setPadding(8);
         return b;
     }
@@ -150,7 +153,7 @@ private:
         c->setGap(5);
         c->setCrossAxisAlignment(a);
         c->setBackgroundColor(kCard);
-        c->setBorderRadius(10);
+        c->setBorderRadius(radius::card);
         return c;
     }
     static std::shared_ptr<FlexRow> evenly(Widgets in) {
@@ -268,8 +271,8 @@ private:
         main_->clearChildren();
         const Place& p = places_[at_];
         if (!p.report) {
-            main_->addChild(label(p.asked ? fbx::xkit::trf("There's no weather for “{0}” yet.", {shown(p.city)}) : "Asking…", 16.0f, kText));
-            if (p.asked) main_->addChild(label("It comes over the network. “Refresh” tries again.", 13.0f, kDim));
+            main_->addChild(label(p.asked ? fbx::xkit::trf("There's no weather for “{0}” yet.", {shown(p.city)}) : "Asking…", textSize(TextRole::Subtitle), kText));
+            if (p.asked) main_->addChild(label("It comes over the network. “Refresh” tries again.", textSize(TextRole::Body), kDim));
             say("");
             return;
         }
@@ -278,20 +281,21 @@ private:
         const auto days = weather::daysFrom(r, now);
         const bool over = now - p.when > 6 * 3600;           // (what was "now" isn't any more)
 
-        auto big = std::make_shared<FlexColumn>(Widgets{label(shown(p.city), 22.0f, kText, 600), label(r.near, 12.0f, kDim),
-                                                        label(over ? fbx::xkit::trf("At {0}", {stamp(p.when)}) : described(r.code, r.text), 15.0f, kText)});
+        auto big = std::make_shared<FlexColumn>(Widgets{label(shown(p.city), textSize(TextRole::LargeTitle), kOnSky, 600), label(r.near, textSize(TextRole::Body), kOnSkyDim),
+                                                        label(over ? fbx::xkit::trf("At {0}", {stamp(p.when)}) : described(r.code, r.text), textSize(TextRole::Subtitle), kOnSky)});
         big->setGap(4);
-        auto temps = std::make_shared<FlexColumn>(Widgets{label(degrees(r.temp), 52.0f, kText, 300), label(fbx::xkit::trf("Feels like {0}", {degrees(r.feels)}), 12.0f, kDim)});
+        auto temps = std::make_shared<FlexColumn>(Widgets{label(degrees(r.temp), 52.0f, kOnSky, 300), label(fbx::xkit::trf("Feels like {0}", {degrees(r.feels)}), textSize(TextRole::Body), kOnSkyDim)});
         temps->setCrossAxisAlignment(CrossAxisAlignment::End);
-        auto head = std::make_shared<FlexRow>(Widgets{big, gap(), label(weather::icon(r.code, dark), 46.0f, kText), temps});
+        auto head = std::make_shared<FlexRow>(Widgets{big, gap(), label(weather::icon(r.code, dark), 46.0f, kOnSky), temps});
         head->setGap(16);
         head->setPadding(18);
         head->setCrossAxisAlignment(CrossAxisAlignment::Center);
-        head->setBorderRadius(12);
+        head->setBorderRadius(radius::card);
+        head->setKeepColors(true);                           // (the sky's, in either theme)
         head->setBackgroundColor(dark ? Color{0.12f, 0.15f, 0.3f, 1.0f} : r.temp.c >= 28 ? Color{0.5f, 0.27f, 0.12f, 1.0f} : r.temp.c >= 15 ? Color{0.17f, 0.36f, 0.56f, 1.0f} : Color{0.16f, 0.3f, 0.46f, 1.0f});
         main_->addChild(head);
 
-        auto fact = [&](const std::string& what, const std::string& is) { return card({label(is, 15.0f, kText, 600), label(what, 11.0f, kDim)}); };
+        auto fact = [&](const std::string& what, const std::string& is) { return card({label(is, textSize(TextRole::Subtitle), kText, 600), label(what, textSize(TextRole::Caption), kDim)}); };
         const weather::Day* today = days.empty() ? nullptr : &days.front();
         Widgets facts{fact(r.wind_from.empty() ? fbx::xkit::tr("Wind") : fbx::xkit::trf("Wind, {0}", {r.wind_from}), wind(r.wind_kph)), fact("Humidity", std::to_string(r.humidity) + "%")};
         if (today) {
@@ -303,32 +307,32 @@ private:
         main_->addChild(evenly(std::move(facts)));
 
         if (const auto hours = weather::next(r, now, 8); !hours.empty()) {
-            main_->addChild(label("Next hours", 13.0f, kDim, 600));
+            main_->addChild(label("Next hours", textSize(TextRole::Body), kDim, 600));
             Widgets in;
             for (const auto& h : hours) {
                 const auto day = std::find_if(r.days.begin(), r.days.end(), [&](const weather::Day& d) { return h.at >= d.at && h.at < d.at + 86400; });
                 const std::string t = weather::clock(h.at);
                 const bool night = day != r.days.end() && !day->sunrise.empty() && !day->sunset.empty() && (t < day->sunrise || t >= day->sunset);
-                in.push_back(card({label(t == "00:00" ? weather::weekday(h.at).substr(0, 3) : t, 11.0f, kDim), label(weather::icon(h.code, night), 20.0f, kText),
-                                   label(degrees(h.temp), 15.0f, kText, 600), label(std::to_string(h.rain) + "%", 11.0f, h.rain >= 30 ? Color{0.5f, 0.75f, 1.0f, 1.0f} : kDim),
-                                   label(wind(h.wind_kph), 10.0f, kDim)}));
+                in.push_back(card({label(t == "00:00" ? weather::weekday(h.at).substr(0, 3) : t, textSize(TextRole::Caption), kDim), label(weather::icon(h.code, night), textSize(TextRole::Title), kText),
+                                   label(degrees(h.temp), textSize(TextRole::Subtitle), kText, 600), label(std::to_string(h.rain) + "%", textSize(TextRole::Caption), h.rain >= 30 ? ThemeRole::AccentText : kDim),
+                                   label(wind(h.wind_kph), textSize(TextRole::Caption), kDim)}));
             }
             main_->addChild(evenly(std::move(in)));
         }
         if (!days.empty()) {
-            main_->addChild(label("Days", 13.0f, kDim, 600));
+            main_->addChild(label("Days", textSize(TextRole::Body), kDim, 600));
             Widgets in;
             for (const auto& d : days) {
                 const bool is_today = now + r.offset >= d.at;
                 auto cell = [](const std::shared_ptr<Widget>& w, float width) { auto b = std::make_shared<FlexRow>(Widgets{w}); b->setFixedSize(width * textScale(), 0); return b; };
-                auto row = std::make_shared<FlexRow>(Widgets{cell(label(is_today ? "Today" : weather::weekday(d.at), 14.0f, kText, 600), 100), cell(label(weather::icon(d.code, false), 18.0f, kText), 34),
-                                                             label(described(d.code, d.text), 13.0f, kDim), gap(), cell(label(std::to_string(d.rain) + "%  " + (d.mm > 0 ? wet(d.mm) : ""), 12.0f, d.rain >= 30 ? Color{0.5f, 0.75f, 1.0f, 1.0f} : kDim), 96),
-                                                             cell(label(wind(d.wind_kph), 12.0f, kDim), 64), cell(label(degrees(d.high), 14.0f, kText, 600), 34), cell(label(degrees(d.low), 14.0f, kDim), 34)});
+                auto row = std::make_shared<FlexRow>(Widgets{cell(label(is_today ? "Today" : weather::weekday(d.at), textSize(TextRole::Subtitle), kText, 600), 100), cell(label(weather::icon(d.code, false), textSize(TextRole::Title), kText), 34),
+                                                             label(described(d.code, d.text), textSize(TextRole::Body), kDim), gap(), cell(label(std::to_string(d.rain) + "%  " + (d.mm > 0 ? wet(d.mm) : ""), textSize(TextRole::Body), d.rain >= 30 ? ThemeRole::AccentText : kDim), 96),
+                                                             cell(label(wind(d.wind_kph), textSize(TextRole::Body), kDim), 64), cell(label(degrees(d.high), textSize(TextRole::Subtitle), kText, 600), 34), cell(label(degrees(d.low), textSize(TextRole::Subtitle), kDim), 34)});
                 row->setPadding(12);
                 row->setGap(8);
                 row->setCrossAxisAlignment(CrossAxisAlignment::Center);
                 row->setBackgroundColor(kCard);
-                row->setBorderRadius(10);
+                row->setBorderRadius(radius::card);
                 in.push_back(row);
             }
             auto col = std::make_shared<FlexColumn>(std::move(in));
@@ -336,7 +340,7 @@ private:
             col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
             main_->addChild(col);
         } else {
-            main_->addChild(label("The days it told about are over.", 13.0f, kDim));
+            main_->addChild(label("The days it told about are over.", textSize(TextRole::Body), kDim));
         }
         say(fbx::xkit::trf(p.old ? "No connection. This is from {0}" : "From wttr.in, {0}", {stamp(p.when)}));
     }
