@@ -284,9 +284,9 @@ private:
         auto big = std::make_shared<FlexColumn>(Widgets{label(shown(p.city), textSize(TextRole::LargeTitle), kOnSky, 600), label(r.near, textSize(TextRole::Body), kOnSkyDim),
                                                         label(over ? fbx::xkit::trf("At {0}", {stamp(p.when)}) : described(r.code, r.text), textSize(TextRole::Subtitle), kOnSky)});
         big->setGap(4);
-        auto temps = std::make_shared<FlexColumn>(Widgets{label(degrees(r.temp), 52.0f, kOnSky, 300), label(fbx::xkit::trf("Feels like {0}", {degrees(r.feels)}), textSize(TextRole::Body), kOnSkyDim)});
+        auto temps = std::make_shared<FlexColumn>(Widgets{label(degrees(r.temp), textSize(TextRole::Hero), kOnSky, 300), label(fbx::xkit::trf("Feels like {0}", {degrees(r.feels)}), textSize(TextRole::Body), kOnSkyDim)});
         temps->setCrossAxisAlignment(CrossAxisAlignment::End);
-        auto head = std::make_shared<FlexRow>(Widgets{big, gap(), label(weather::icon(r.code, dark), 46.0f, kOnSky), temps});
+        auto head = std::make_shared<FlexRow>(Widgets{big, gap(), label(weather::icon(r.code, dark), textSize(TextRole::Hero), kOnSky), temps});
         head->setGap(16);
         head->setPadding(18);
         head->setCrossAxisAlignment(CrossAxisAlignment::Center);
