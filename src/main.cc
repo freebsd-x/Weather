@@ -5,6 +5,7 @@
 #include "report.h"
 #include "shared/protocol.h"
 #include "xkit/translator.h"
+#include "xkit/clock_text.h"
 #include "xkit/local_time.h"
 #include "xkit/app_settings.h"
 #include "xkit/application.h"
@@ -300,8 +301,8 @@ private:
         Widgets facts{fact(r.wind_from.empty() ? fbx::xkit::tr("Wind") : fbx::xkit::trf("Wind, {0}", {r.wind_from}), wind(r.wind_kph)), fact("Humidity", std::to_string(r.humidity) + "%")};
         if (today) {
             facts.insert(facts.begin(), fact("Rain", std::to_string(today->rain) + "%"));
-            facts.push_back(fact("Sunrise", today->sunrise.empty() ? "—" : today->sunrise));
-            facts.push_back(fact("Sunset", today->sunset.empty() ? "—" : today->sunset));
+            facts.push_back(fact("Sunrise", asSet(today->sunrise)));
+            facts.push_back(fact("Sunset", asSet(today->sunset)));
         }
         facts.push_back(fact("UV index", std::to_string(r.uv)));
         main_->addChild(evenly(std::move(facts)));
@@ -313,7 +314,7 @@ private:
                 const auto day = std::find_if(r.days.begin(), r.days.end(), [&](const weather::Day& d) { return h.at >= d.at && h.at < d.at + 86400; });
                 const std::string t = weather::clock(h.at);
                 const bool night = day != r.days.end() && !day->sunrise.empty() && !day->sunset.empty() && (t < day->sunrise || t >= day->sunset);
-                in.push_back(card({label(t == "00:00" ? weather::weekday(h.at).substr(0, 3) : t, textSize(TextRole::Caption), kDim), label(weather::icon(h.code, night), textSize(TextRole::Title), kText),
+                in.push_back(card({label(t == "00:00" ? weather::weekday(h.at).substr(0, 3) : asSet(t), textSize(TextRole::Caption), kDim), label(weather::icon(h.code, night), textSize(TextRole::Title), kText),
                                    label(degrees(h.temp), textSize(TextRole::Subtitle), kText, 600), label(std::to_string(h.rain) + "%", textSize(TextRole::Caption), h.rain >= 30 ? ThemeRole::AccentText : kDim),
                                    label(wind(h.wind_kph), textSize(TextRole::Caption), kDim)}));
             }
@@ -362,15 +363,20 @@ private:
         for (const auto& [c, ko] : kKo) if (c == code) return ko;
         return english;
     }
+    // "18:05" by the user's choice of hours.
+    static std::string asSet(const std::string& t) {
+        const auto m = fbx::xkit::clockFrom(t);
+        return m ? fbx::xkit::clockText(*m, XApplication::hour12()) : "—";
+    }
     static std::string stamp(int64_t when) {
         const std::time_t t = when, now = std::time(nullptr);
         std::tm a{}, b{};
         char s[40] = "";
         if (!::localtime_r(&t, &a) || !::localtime_r(&now, &b)) return s;
         const bool today = a.tm_yday == b.tm_yday && a.tm_year == b.tm_year;
-        if (fbx::xkit::korean()) return fbx::xkit::localTime(a, "", today ? fbx::xkit::kClock : fbx::xkit::kWeekday | fbx::xkit::kClock, false);
-        std::strftime(s, sizeof(s), today ? "%H:%M" : "%A, %H:%M", &a);
-        return s;
+        if (fbx::xkit::korean()) return fbx::xkit::localTime(a, "", today ? fbx::xkit::kClock : fbx::xkit::kWeekday | fbx::xkit::kClock, XApplication::hour12());
+        if (!today) std::strftime(s, sizeof(s), "%A, ", &a);
+        return s + fbx::xkit::clockText(a.tm_hour * 60 + a.tm_min, XApplication::hour12());
     }
 
     std::vector<Place> places_;
