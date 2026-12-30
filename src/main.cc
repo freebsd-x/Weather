@@ -227,8 +227,10 @@ private:
         const std::string city = field_->text();
         if (city.find_first_not_of(' ') == std::string::npos) return;
         if (places_.size() >= kMostPlaces || saved().size() + city.size() + 1 > kMostSaved) { say("There's no room for more places. Remove one first."); return; }
-        say(fbx::xkit::trf("Looking for “{0}”…", {city}));
+        looking_ = city;
+        said("");
         ask(city, false, [this, city](Place p) {
+            if (looking_ == city) looking_.clear();
             if (!p.report) { say(fbx::xkit::trf("There's no weather for “{0}”. Is it spelled right, and is there a connection?", {city})); return; }
             if (const size_t i = find(p.city); i < places_.size()) at_ = i;
             else { places_.push_back(std::move(p)); at_ = places_.size() - 1; save(); }
@@ -259,6 +261,9 @@ private:
 
     void say(const std::string& s) { status_->setText(fbx::xkit::tr(s)); XApplication::requestFrame(); }
 
+    // Of what's shown; while a place is being looked for, that's what is said.
+    void said(const std::string& s) { say(looking_.empty() ? s : fbx::xkit::trf("Looking for “{0}”…", {looking_})); }
+
     void show() {
         const auto now = static_cast<int64_t>(std::time(nullptr));
         unit_text_->setText(fbx::xkit::tr(fahrenheit_ ? "In °F" : "In °C"));
@@ -274,7 +279,7 @@ private:
         if (!p.report) {
             main_->addChild(label(p.asked ? fbx::xkit::trf("There's no weather for “{0}” yet.", {shown(p.city)}) : "Asking…", textSize(TextRole::Subtitle), kText));
             if (p.asked) main_->addChild(label("It comes over the network. “Refresh” tries again.", textSize(TextRole::Body), kDim));
-            say("");
+            said("");
             return;
         }
         const weather::Report& r = *p.report;
@@ -343,7 +348,7 @@ private:
         } else {
             main_->addChild(label("The days it told about are over.", textSize(TextRole::Body), kDim));
         }
-        say(fbx::xkit::trf(p.old ? "No connection. This is from {0}" : "From wttr.in, {0}", {stamp(p.when)}));
+        said(fbx::xkit::trf(p.old ? "No connection. This is from {0}" : "From wttr.in, {0}", {stamp(p.when)}));
     }
 
     // "21:40", or with its day if that isn't today.
@@ -389,6 +394,7 @@ private:
     std::shared_ptr<FlexColumn> main_;
     std::shared_ptr<FlexRow> footer_;
     std::shared_ptr<TextWidget> status_, unit_text_;
+    std::string looking_;                                    // a place asked for with “Add”, until it's answered
     std::shared_ptr<ButtonWidget> unit_, desktop_, remove_;
 };
 
