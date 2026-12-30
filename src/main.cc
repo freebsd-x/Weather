@@ -207,7 +207,8 @@ private:
                       if (i == 0)                            // (the desktop's, and one of the others too: once is enough)
                           for (size_t k = 1; k < places_.size(); ++k)
                               if (places_[k].city == p.city) { places_.erase(places_.begin() + static_cast<long>(k)); if (at_ >= k) at_ = at_ == k ? 0 : at_ - 1; save(); break; }
-                      if (!p.report && places_[i].report) { places_[i].old = true; show(); return; }
+                      if (!p.report && places_[i].report && (i || p.city.empty() || p.city == places_[0].city)) {   // (not when the desktop has gone to another place)
+                          places_[i].old = true; show(); return; }
                       places_[i] = std::move(p);
                       show();
                   });
