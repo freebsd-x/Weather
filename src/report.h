@@ -37,6 +37,8 @@ struct Day {
 
 struct Report {
     std::string near;               // the place the station is at: "Jungnim, South Korea"
+    double      lat = 0, lon = 0;   // where the place asked for is (wttr.in's nearest_area)
+    bool        located = false;
     Degrees     temp, feels;
     int         code = 0, humidity = 0, uv = 0, wind_kph = 0;
     std::string text, wind_from;

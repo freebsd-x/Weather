@@ -14,6 +14,7 @@
 #include "xkit/xbus_client.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <memory>
@@ -89,6 +90,8 @@ public:
         status_->setFlexGrow(1.0f);
         desktop_ = button("Show on the Desktop", [this] { toDesktop(); });
         remove_ = button("Remove", [this] { remove(); });
+        make_here_ = button("Make this Here", [this] { makeHere(); });
+        guess_here_ = button("Guess Here again", [this] { setHere(std::nan(""), std::nan(""), ""); });
         auto again = button("Refresh", [this] { if (at_ < places_.size()) ask(places_[at_].city, true); });
         footer_ = std::make_shared<FlexRow>();
         footer_->setPadding(8);
@@ -99,6 +102,9 @@ public:
             footer_->clearChildren();
             footer_->addChild(status_);
             if (at_ > 0 && at_ < places_.size()) { footer_->addChild(desktop_); footer_->addChild(remove_); }
+            if (at_ < places_.size() && places_[at_].city != "auto" && places_[at_].report && places_[at_].report->located)
+                footer_->addChild(make_here_);
+            if (at_ < places_.size() && places_[at_].city == "auto" && here_set_) footer_->addChild(guess_here_);
             footer_->addChild(again);
         };
         auto right = std::make_shared<FlexColumn>(Widgets{all, footer_});
@@ -118,6 +124,7 @@ public:
             if (std::strncmp(m.service_name_, "com.freebsdx.Weather", sizeof(m.service_name_)) == 0 && m.opcode_ == static_cast<uint32_t>(WeatherOpcode::WeatherChanged)) ask("");
         });
         AppSettings::load("unit", [this](const std::string& v) { fahrenheit_ = v == "f"; show(); });
+        bus.Call("com.freebsdx.GPS", kGpsGet, {}, [this](const XBusMessage& m) { here_set_ = m.payload_[0] && m.payload_[1] == kGpsManual; show(); });
         AppSettings::load("places", [this](const std::string& v) {
             for (size_t i = 0; i < v.size() && places_.size() < kMostPlaces;) {
                 const size_t end = std::min(v.find('|', i), v.size());
@@ -213,6 +220,29 @@ private:
                       show();
                   });
     }
+    // Here is where this computer is said to be: a place's position (from its report), or
+    // forgotten (two NaNs), and wttr.in guesses it again from the connection.
+    static constexpr uint32_t kGpsGet = 0x03, kGpsSet = 0x04;
+    static constexpr uint8_t kGpsManual = 2;
+    void makeHere() {
+        if (at_ >= places_.size() || !places_[at_].report || !places_[at_].report->located) return;
+        setHere(places_[at_].report->lat, places_[at_].report->lon, places_[at_].city);
+    }
+    void setHere(double lat, double lon, const std::string& name) {
+        uint8_t at[16];
+        std::memcpy(at, &lat, 8);
+        std::memcpy(at + 8, &lon, 8);
+        XApplication::getBus()->Call("com.freebsdx.GPS", kGpsSet, {at, sizeof at}, [this, name](const XBusMessage& m) {
+            const bool set = m.payload_[0] && m.payload_[1] == kGpsManual;
+            if (!name.empty() && !set) { note("Here couldn't be changed."); return; }
+            here_set_ = set;
+            for (auto& p : places_)
+                if (p.city == "auto") p.report.reset();
+            askAll();
+            show();
+            note(name.empty() ? fbx::xkit::tr("Here is guessed from the connection again.") : fbx::xkit::trf("Here is “{0}” now.", {name}));
+        });
+    }
     void askAll() {
         ask("");
         for (size_t i = 1; i < places_.size(); ++i) ask(places_[i].city);
@@ -263,7 +293,11 @@ private:
     void say(const std::string& s) { status_->setText(fbx::xkit::tr(s)); XApplication::requestFrame(); }
 
     // Of what's shown; while a place is being looked for, that's what is said.
-    void said(const std::string& s) { say(looking_.empty() ? s : fbx::xkit::trf("Looking for “{0}”…", {looking_})); }
+    void said(const std::string& s) {
+        if (std::time(nullptr) < kept_until_) return;       // (a note just said stays a while)
+        say(looking_.empty() ? s : fbx::xkit::trf("Looking for “{0}”…", {looking_}));
+    }
+    void note(const std::string& s) { kept_until_ = std::time(nullptr) + 5; say(s); }
 
     void show() {
         const auto now = static_cast<int64_t>(std::time(nullptr));
@@ -396,7 +430,9 @@ private:
     std::shared_ptr<FlexRow> footer_;
     std::shared_ptr<TextWidget> status_, unit_text_;
     std::string looking_;                                    // a place asked for with “Add”, until it's answered
-    std::shared_ptr<ButtonWidget> unit_, desktop_, remove_;
+    std::shared_ptr<ButtonWidget> unit_, desktop_, remove_, make_here_, guess_here_;
+    bool here_set_ = false;
+    int64_t kept_until_ = 0;                                // (note's)                                 // (Here is a place the person chose)
 };
 
 }  // namespace

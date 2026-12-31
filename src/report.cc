@@ -165,6 +165,16 @@ std::optional<Report> read(const std::string& json, int64_t when) {
     const Json& area = j["nearest_area"].at(0);
     for (const char* key : {"areaName", "country"})
         if (const std::string s = words(area[key]); !s.empty()) r.near += (r.near.empty() ? "" : ", ") + s;
+    {
+        char* a_end = nullptr;
+        char* b_end = nullptr;
+        const std::string& a = area["latitude"].text;
+        const std::string& b = area["longitude"].text;
+        r.lat = std::strtod(a.c_str(), &a_end);
+        r.lon = std::strtod(b.c_str(), &b_end);
+        r.located = a_end != a.c_str() && b_end != b.c_str() && r.lat >= -90 && r.lat <= 90 && r.lon >= -180 && r.lon <= 180 &&
+                    (r.lat != 0 || r.lon != 0);
+    }
 
     for (const auto& [_, d] : j["weather"].in) {
         int y = 0, m = 0, dd = 0;
