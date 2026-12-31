@@ -81,3 +81,13 @@ TEST(Report, StrangeOnes) {
     ASSERT_TRUE(read(odd, kNow));
     EXPECT_EQ(7u, read(odd, kNow)->days[0].hours.size());
 }
+
+// What's too long is cut between two letters, not through one.
+TEST(Report, ALongPlaceIsCutAtALetter) {
+    std::string name, json = report();
+    while (name.size() < 90) name += "가";
+    json.replace(json.find("São \\\"X\\\""), std::string("São \\\"X\\\"").size(), "x" + name);
+    const auto r = read(json, kNow);
+    ASSERT_TRUE(r);
+    EXPECT_EQ("x" + name.substr(0, 78) + ", Nowhere", r->near);
+}

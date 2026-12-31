@@ -1,5 +1,6 @@
 #include "report.h"
 #include "shared/icons.h"
+#include "shared/personal_data.h"
 
 #include <algorithm>
 #include <cmath>
@@ -105,7 +106,7 @@ private:
 std::string words(const Json& list) {                    // [{"value": "Partly Cloudy "}]
     std::string s = list.at(0)["value"].text;
     while (!s.empty() && s.back() == ' ') s.pop_back();
-    return s.substr(0, 80);
+    return fbx::shared::personal::cut(s, 80);
 }
 
 std::optional<int64_t> utc(int y, int m, int d, int hour = 0, int minute = 0) {
